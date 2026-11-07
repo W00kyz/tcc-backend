@@ -45,6 +45,7 @@ class MyFieldWorkerOut(_Model):
     id: uuid.UUID
     full_name: str
     contractor_company_id: uuid.UUID
+    contractor_company_name: str
 
 
 class ConsentEntryOut(_Model):

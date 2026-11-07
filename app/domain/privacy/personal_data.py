@@ -11,7 +11,7 @@ from datetime import datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy.orm import InstrumentedAttribute, selectinload
 
 from app.domain.catalog.models import FieldWorker
 from app.domain.execution.models import EvidenceItem, Execution
@@ -37,6 +37,7 @@ class FieldWorkerData:
     id: uuid.UUID
     full_name: str
     contractor_company_id: uuid.UUID
+    contractor_company_name: str
 
 
 @dataclass(frozen=True)
@@ -88,7 +89,13 @@ async def build_personal_data(db: AsyncSession, user: User) -> PersonalData:
 
     data = await build_personal_data(db, current_user)
     """
-    worker = await db.scalar(select(FieldWorker).where(FieldWorker.user_id == user.id))
+    # The company is loaded here: an async session cannot lazy-load it later, and the
+    # mobile home reads its name before the worker has a route.
+    worker = await db.scalar(
+        select(FieldWorker)
+        .options(selectinload(FieldWorker.contractor_company))
+        .where(FieldWorker.user_id == user.id)
+    )
 
     return PersonalData(
         profile=ProfileData(
@@ -120,6 +127,7 @@ def _field_worker_data(worker: FieldWorker | None) -> FieldWorkerData | None:
         id=worker.id,
         full_name=worker.full_name,
         contractor_company_id=worker.contractor_company_id,
+        contractor_company_name=worker.contractor_company.name,
     )
 
 

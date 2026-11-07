@@ -136,6 +136,7 @@ async def test_personal_data_reflects_own_records_and_writes_audit(
     body = response.json()
     assert body["profile"]["email"] == seeded.user.email
     assert body["field_worker"]["id"] == str(seeded.worker.id)
+    assert body["field_worker"]["contractor_company_name"] == "Limpa Tudo"
     assert body["executions_summary"]["total"] == 1
     assert body["executions_summary"]["first_at"] is not None
     assert body["positions_summary"]["total"] == 0
