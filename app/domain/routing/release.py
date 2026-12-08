@@ -13,9 +13,8 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnExpressionArgument, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute
 
 from app.domain.audit.service import record_audit_trail
 from app.domain.execution.models import Execution, QrScan
@@ -151,19 +150,26 @@ async def last_activity_at(db: AsyncSession, *, route: Route) -> datetime:
 
 
 async def last_scan_at(db: AsyncSession, *, route: Route) -> datetime | None:
-    """The device time of the route's latest QR scan, check-in or check-out — the worker was on
-    campus then, every point is. None before the first scan. Device time on purpose: the
-    out-of-campus check compares it with the positions' device times.
+    """When the route's latest QR scan, check-in or check-out, happened — the worker was on
+    campus then, every point is. None before the first scan. The out-of-campus check compares
+    it with the positions' `event_at`, so it is on the server clock too.
+
+    IMPORTANT: `least(scanned_at, received_at)`. A scan carries no offset of its own, so the
+    device's `scanned_at` is only capped at the server's receipt — the same rule a position
+    without an offset gets. A device clock running ahead can then no longer stretch the
+    "seen on campus" moment; one running behind can only make it earlier, never later.
 
         seen_on_campus = await last_scan_at(db, route=route)
     """
-    return await _latest_scan_moment(db, route=route, moment=QrScan.scanned_at)
+    return await _latest_scan_moment(
+        db, route=route, moment=func.least(QrScan.scanned_at, QrScan.received_at)
+    )
 
 
 async def _latest_scan_moment(
-    db: AsyncSession, *, route: Route, moment: InstrumentedAttribute[datetime]
+    db: AsyncSession, *, route: Route, moment: ColumnExpressionArgument[datetime]
 ) -> datetime | None:
-    """The max of `moment` (a `QrScan` timestamp column) over the route's scans."""
+    """The max of `moment` (a `QrScan` timestamp expression) over the route's scans."""
     latest: datetime | None = await db.scalar(
         select(func.max(moment))
         .join(Execution, QrScan.execution_id == Execution.id)

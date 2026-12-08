@@ -27,6 +27,7 @@ from app.domain.impediments.models import (
     ImpedimentStatus,
 )
 from app.domain.impediments.service import (
+    ImpedimentKeyReused,
     RouteNotInProgress,
     StopNotReassignable,
     acknowledge_impediment,
@@ -46,6 +47,7 @@ _Db = Annotated[AsyncSession, Depends(get_db)]
 _DOMAIN_ERROR_STATUS: dict[type[Exception], int] = {
     RouteNotInProgress: status.HTTP_409_CONFLICT,
     StopNotReassignable: status.HTTP_409_CONFLICT,
+    ImpedimentKeyReused: status.HTTP_409_CONFLICT,
 }
 
 
@@ -57,6 +59,9 @@ class ImpedimentReportBody(BaseModel):
     # an over-long note would otherwise reach Postgres and raise a 500.
     note: str | None = Field(default=None, max_length=500)
     reported_at: datetime
+    # The app's key for this report, so a re-send after a lost response gets the first report
+    # back (201, as the check-in's replay) instead of a 409. Optional: older apps send none.
+    idempotency_key: UUID | None = None
 
 
 class ImpedimentOut(BaseModel):
@@ -127,7 +132,8 @@ async def report_impediment(
     """RF16-RF17 — the field worker signals they cannot execute this stop (scope=STOP) or the
     rest of the route (scope=ROUTE_REMAINDER); what it covers goes back to the pool and the
     managers are alerted and notified. The report, and the released stops' `release_reason`,
-    are the record — no audit-trail entry is appended here."""
+    are the record — no audit-trail entry is appended here. A re-send with the same
+    `idempotency_key` answers 201 with the first report and changes nothing."""
     route = await db.get(Route, route_id)
     if route is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f'Route "{route_id}" not found.')
@@ -155,6 +161,7 @@ async def report_impediment(
             reported_at=body.reported_at,
             now=now,
             push=request.app.state.push_sender,
+            idempotency_key=body.idempotency_key,
         )
     except tuple(_DOMAIN_ERROR_STATUS) as exc:
         _raise_for_domain_error(exc)

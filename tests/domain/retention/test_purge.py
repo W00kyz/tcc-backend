@@ -56,6 +56,7 @@ async def _seed(db: AsyncSession) -> tuple[str, str]:
                 longitude=-35.9,
                 reported_at=received_at,
                 received_at=received_at,
+                event_at=received_at,
             )
         )
 

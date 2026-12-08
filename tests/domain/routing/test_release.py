@@ -137,6 +137,7 @@ async def test_last_activity_at_picks_the_max(db_session: AsyncSession, latest: 
             longitude=-35.9100,
             reported_at=moments["position"],
             received_at=moments["position"],
+            event_at=moments["position"],
         )
     )
     worker = await db_session.get(FieldWorker, route.field_worker_id)
@@ -163,6 +164,7 @@ async def test_last_activity_at_reads_the_server_clock_not_the_device(
             longitude=-35.9100,
             reported_at=device_ahead,
             received_at=received_at,
+            event_at=received_at,
         )
     )
     worker = await db_session.get(FieldWorker, route.field_worker_id)

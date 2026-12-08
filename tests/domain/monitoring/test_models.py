@@ -113,6 +113,7 @@ async def test_worker_position_round_trips(db_session: AsyncSession) -> None:
         latitude=-7.21,
         longitude=-35.91,
         reported_at=datetime.now(UTC),
+        event_at=datetime.now(UTC),
     )
     db_session.add(position)
     await db_session.flush()

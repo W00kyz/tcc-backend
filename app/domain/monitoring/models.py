@@ -140,6 +140,13 @@ class WorkerPosition(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # When the fix was captured, on the server clock: `reported_at` corrected by the offset the
+    # app measured (server minus device), or `reported_at` itself without one — never after
+    # `received_at`. IMPORTANT: the out-of-campus release reads this, not `reported_at`: a device
+    # clock set ahead cannot stretch the time outside, and with an offset neither can one set
+    # behind.
+    # `record_position` sets it; `reported_at` stays as the device sent it, for display.
+    event_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     field_worker: Mapped["FieldWorker"] = relationship()
     route: Mapped["Route"] = relationship()

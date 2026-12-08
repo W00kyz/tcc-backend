@@ -257,3 +257,92 @@ async def test_worker_records_position_after_consent_201(
 
     response = _post(client, token, route_id=str(seeded.route.id))
     assert response.status_code == 201, response.text
+
+
+# --- event_at: the capture time on the server clock ------------------------------------------
+
+
+async def _stored_position(db_session: AsyncSession) -> WorkerPosition:
+    row = await db_session.scalar(select(WorkerPosition).execution_options(populate_existing=True))
+    assert row is not None
+    return row
+
+
+async def test_measured_offset_corrects_a_device_clock_behind(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    # The device runs an hour behind and the app measured it: the fix happened just now.
+    seeded = await _seed(db_session)
+    token = _login(client)
+    device_now = datetime.now(UTC) - timedelta(hours=1)
+
+    response = _post(
+        client,
+        token,
+        route_id=str(seeded.route.id),
+        reported_at=device_now.isoformat(),
+        client_clock_offset_seconds=3600.0,
+    )
+
+    assert response.status_code == 201, response.text
+    row = await _stored_position(db_session)
+    assert row.reported_at == device_now  # kept as the device sent it, for display
+    assert row.event_at == min(device_now + timedelta(hours=1), row.received_at)
+    assert row.received_at - row.event_at < timedelta(minutes=1)
+
+
+async def test_without_offset_a_clock_ahead_is_capped_at_the_receipt(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    seeded = await _seed(db_session)
+    token = _login(client)
+    future = datetime.now(UTC) + timedelta(hours=1)
+
+    response = _post(client, token, route_id=str(seeded.route.id), reported_at=future.isoformat())
+
+    assert response.status_code == 201, response.text
+    row = await _stored_position(db_session)
+    assert row.event_at == row.received_at
+
+
+async def test_without_offset_an_earlier_fix_keeps_its_device_time(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    # An offline fix synced late: nothing to correct it with, and it is not in the future.
+    seeded = await _seed(db_session)
+    token = _login(client)
+    earlier = datetime.now(UTC) - timedelta(minutes=5)
+
+    response = _post(client, token, route_id=str(seeded.route.id), reported_at=earlier.isoformat())
+
+    assert response.status_code == 201, response.text
+    assert (await _stored_position(db_session)).event_at == earlier
+
+
+async def test_an_offset_pushing_into_the_future_is_capped_at_the_receipt(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    seeded = await _seed(db_session)
+    token = _login(client)
+
+    response = _post(
+        client, token, route_id=str(seeded.route.id), client_clock_offset_seconds=7200.0
+    )
+
+    assert response.status_code == 201, response.text
+    row = await _stored_position(db_session)
+    assert row.event_at == row.received_at
+
+
+async def test_an_absurd_offset_falls_back_to_the_capped_device_time(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    # Past datetime's range: the offset is ignored rather than answering 500.
+    seeded = await _seed(db_session)
+    token = _login(client)
+
+    response = _post(client, token, route_id=str(seeded.route.id), client_clock_offset_seconds=1e15)
+
+    assert response.status_code == 201, response.text
+    row = await _stored_position(db_session)
+    assert row.event_at <= row.received_at

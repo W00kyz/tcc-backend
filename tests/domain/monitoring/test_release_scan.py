@@ -21,6 +21,7 @@ from app.domain.monitoring.models import (
     Notification,
     WorkerPosition,
 )
+from app.domain.monitoring.positions import estimated_event_at
 from app.domain.monitoring.release_scan import run_release_scan
 from app.domain.routing.allocation import free_points
 from app.domain.routing.models import (
@@ -101,19 +102,24 @@ async def _position(
     minutes_ago: int,
     *,
     device_ahead: timedelta = timedelta(0),
+    measured_offset: float | None = None,
 ) -> None:
     """A fix the server received `minutes_ago` before `_NOW`, stamped by a device clock running
-    `device_ahead` of the server. `received_at` is set explicitly: its column default is the
-    database's wall clock, not the frozen `_NOW`."""
+    `device_ahead` of the server; `measured_offset` is the server-minus-device offset the app
+    sent with it (None: an app that sends none). `received_at` is set explicitly: its column
+    default is the database's wall clock, not the frozen `_NOW`. `event_at` goes through the
+    production estimate, capped at that `received_at`."""
     received_at = _NOW - timedelta(minutes=minutes_ago)
+    reported_at = received_at + device_ahead
     db.add(
         WorkerPosition(
             field_worker_id=working.worker.id,
             route_id=working.route.id,
             latitude=at[0],
             longitude=at[1],
-            reported_at=received_at + device_ahead,
+            reported_at=reported_at,
             received_at=received_at,
+            event_at=estimated_event_at(reported_at, measured_offset, received_at=received_at),
         )
     )
     await db.commit()

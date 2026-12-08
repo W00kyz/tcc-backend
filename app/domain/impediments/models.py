@@ -74,6 +74,12 @@ class Impediment(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     resolved_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
     )
+    # The app's key for this report: a re-send after a lost response returns this row instead
+    # of releasing again. Nullable — an older app sends none — and UNIQUE, which is also what
+    # settles two copies of the same report racing each other.
+    idempotency_key: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), unique=True, nullable=True
+    )
 
     # Read-only lookups — no call site today needs the inverse direction (Route/RouteStop/
     # FieldWorker have no `impediments` collection), same pattern as RouteStop.service_type.

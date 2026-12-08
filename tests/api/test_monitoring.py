@@ -215,6 +215,7 @@ async def test_only_latest_position_per_worker(
         latitude=-7.1,
         longitude=-35.8,
         reported_at=datetime.now(UTC) - timedelta(minutes=10),
+        event_at=datetime.now(UTC) - timedelta(minutes=10),
     )
     latest = WorkerPosition(
         field_worker_id=fx.worker.id,
@@ -222,6 +223,7 @@ async def test_only_latest_position_per_worker(
         latitude=-7.9,
         longitude=-35.1,
         reported_at=datetime.now(UTC) - timedelta(seconds=30),
+        event_at=datetime.now(UTC) - timedelta(seconds=30),
     )
     db_session.add_all([old, latest])
     await db_session.commit()
@@ -251,6 +253,7 @@ async def test_latest_position_is_chosen_by_server_receipt_not_device_time(
         longitude=-35.8,
         reported_at=now + timedelta(hours=1),
         received_at=now - timedelta(minutes=10),
+        event_at=now - timedelta(minutes=10),
     )
     fresh = WorkerPosition(
         field_worker_id=fx.worker.id,
@@ -259,6 +262,7 @@ async def test_latest_position_is_chosen_by_server_receipt_not_device_time(
         longitude=-35.1,
         reported_at=now - timedelta(seconds=30),
         received_at=now - timedelta(seconds=30),
+        event_at=now - timedelta(seconds=30),
     )
     db_session.add_all([stale_ahead, fresh])
     await db_session.commit()

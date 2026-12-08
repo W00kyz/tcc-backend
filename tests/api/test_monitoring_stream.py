@@ -221,6 +221,7 @@ async def test_idle_stream_emits_keep_alive_not_a_fresh_board(
             latitude=-7.1,
             longitude=-35.8,
             reported_at=datetime.now(UTC) - timedelta(seconds=90),
+            event_at=datetime.now(UTC) - timedelta(seconds=90),
         )
     )
     await db_session.commit()

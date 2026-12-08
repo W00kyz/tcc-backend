@@ -11,7 +11,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import ApprovedWorker, ensure_location_consent
@@ -27,6 +27,10 @@ class WorkerPositionBody(BaseModel):
     longitude: float
     reported_at: datetime
     accuracy_m: float | None = None
+    # Server minus device clock, in seconds, measured by the app when it captured the fix —
+    # same sign and meaning as the check-in's field. None from an app that measures none.
+    # NaN/infinity would poison the capture-time estimate: 422.
+    client_clock_offset_seconds: float | None = Field(default=None, allow_inf_nan=False)
 
 
 class WorkerPositionOut(BaseModel):
@@ -56,6 +60,7 @@ async def create_worker_position(
             longitude=body.longitude,
             reported_at=body.reported_at,
             accuracy_m=body.accuracy_m,
+            client_clock_offset_seconds=body.client_clock_offset_seconds,
         )
     except PositionNotAccepted as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc

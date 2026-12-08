@@ -12,6 +12,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import case, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -50,6 +51,15 @@ class StopNotReassignable(ImpedimentError):
     (never reached) nor IN_PROGRESS (checked in, stuck); a DONE stop is finished work."""
 
 
+class ImpedimentKeyReused(ImpedimentError):
+    """The idempotency key already names a report of another route or another worker — not a
+    re-send of this one."""
+
+
+# The UNIQUE constraint on `impediments.idempotency_key` (revision d8f2a6c4e1b3).
+_IDEMPOTENCY_CONSTRAINT = "impediments_idempotency_key_key"
+
+
 async def create_impediment(
     db: AsyncSession,
     *,
@@ -62,6 +72,7 @@ async def create_impediment(
     reported_at: datetime,
     now: datetime,
     push: PushSender,
+    idempotency_key: uuid.UUID | None = None,
 ) -> Impediment:
     """Register a worker's impediment against a route (ROUTE_REMAINDER) or one of its
     stops (STOP), release at `now` what it covers — that stop, the worker keeping the rest of
@@ -73,7 +84,18 @@ async def create_impediment(
     IN_PROGRESS (checked in, then hit a wall) — a worker who checked in and then can't
     finish must still be able to signal it. A DONE stop is finished work and cannot move.
     A ROUTE_REMAINDER report validates no individual stop; the route may have zero pending
-    stops right now and the request is still recorded."""
+    stops right now and the request is still recorded.
+
+    Idempotent on `idempotency_key`, like the check-in: a re-send after a lost response returns
+    the first report untouched — no second release, alert, notification or audit row — instead
+    of failing the guards above (the first report already released the stop / paused the
+    route). Raises ImpedimentKeyReused when the key names another route's or worker's report.
+    Without a key every call is a new report."""
+    replay = await find_replayed_impediment(
+        db, idempotency_key=idempotency_key, route_id=route.id, reported_by_id=reported_by_id
+    )
+    if replay is not None:
+        return replay
     if route.status != RouteStatus.IN_PROGRESS:
         raise RouteNotInProgress(
             f"Route {route.id} has status {route.status}; expected IN_PROGRESS."
@@ -100,9 +122,16 @@ async def create_impediment(
         note=note,
         reported_by=reported_by_id,
         reported_at=reported_at,
+        idempotency_key=idempotency_key,
     )
-    db.add(impediment)
-    await db.flush()
+    if not await _insert_impediment(db, impediment):
+        # A twin of this report — same key — committed while this one was in flight: the
+        # UNIQUE constraint refused the second row. Answer with the twin, as a re-send would.
+        twin = await find_replayed_impediment(
+            db, idempotency_key=idempotency_key, route_id=route.id, reported_by_id=reported_by_id
+        )
+        assert twin is not None  # the constraint only fires on a committed row with this key
+        return twin
     released = await _release_impeded(db, route=route, route_stop=route_stop, now=now)
     if route_stop is not None and not released:
         # A check-out finished the stop after it was loaded: the row is DONE, nothing to impede.
@@ -117,6 +146,50 @@ async def create_impediment(
         db, impediment_id=impediment.id, route=route, description=description, push=push
     )
     return impediment
+
+
+async def find_replayed_impediment(
+    db: AsyncSession,
+    *,
+    idempotency_key: uuid.UUID | None,
+    route_id: uuid.UUID,
+    reported_by_id: uuid.UUID,
+) -> Impediment | None:
+    """The report `idempotency_key` already created, or None (always None without a key).
+    Raises ImpedimentKeyReused when that report belongs to another route or worker.
+
+        replay = await find_replayed_impediment(
+            db, idempotency_key=key, route_id=route.id, reported_by_id=worker.id
+        )
+    """
+    if idempotency_key is None:
+        return None
+    existing: Impediment | None = await db.scalar(
+        select(Impediment).where(Impediment.idempotency_key == idempotency_key)
+    )
+    if existing is None:
+        return None
+    if existing.route_id != route_id or existing.reported_by != reported_by_id:
+        raise ImpedimentKeyReused(
+            f'Idempotency key "{idempotency_key}" already names impediment "{existing.id}" of '
+            f'route "{existing.route_id}"; expected a fresh key for a report on route '
+            f'"{route_id}".'
+        )
+    return existing
+
+
+async def _insert_impediment(db: AsyncSession, impediment: Impediment) -> bool:
+    """Insert `impediment` inside a SAVEPOINT; False when the idempotency key's UNIQUE
+    constraint refuses it — a concurrent twin committed first — leaving the rest of the
+    transaction intact (same pattern as the allocation's `_insert_stop`)."""
+    try:
+        async with db.begin_nested():
+            db.add(impediment)
+    except IntegrityError as exc:
+        if _IDEMPOTENCY_CONSTRAINT not in str(exc.orig):
+            raise
+        return False
+    return True
 
 
 async def _release_impeded(

@@ -51,13 +51,18 @@ async def test_route_remainder_scope_has_no_route_stop(db_session: AsyncSession)
 
 async def test_multiple_impediments_allowed_for_same_route(db_session: AsyncSession) -> None:
     """No unique index on route_id: several impediments can pile up for the same route over
-    time (e.g. one resolved, another reported later), unlike Form.service_type_id."""
+    time (e.g. one resolved, another reported later), unlike Form.service_type_id. The only
+    uniqueness is the app's idempotency key, which never spans two reports."""
     stop, worker = await seed_route_with_one_stop(db_session)
     table = cast(Table, Impediment.__table__)
     unique_indexes = [ix for ix in table.indexes if ix.unique]
-    unique_constraints = [c for c in table.constraints if isinstance(c, UniqueConstraint)]
+    unique_columns = [
+        [column.name for column in c.columns]
+        for c in table.constraints
+        if isinstance(c, UniqueConstraint)
+    ]
     assert unique_indexes == []
-    assert unique_constraints == []
+    assert unique_columns == [["idempotency_key"]]
 
     first = Impediment(
         route_id=stop.route_id,
