@@ -5,7 +5,7 @@ check-in on that floor to close, and two or more open check-ins answer 409 with 
 candidate list so the app can re-submit with the chosen `route_stop_id`."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.core.config import Settings
@@ -114,6 +114,55 @@ async def test_check_out_accepts_execution_id_and_flags_clock_skew(
     payload = response.json()
     assert payload["execution_id"] is not None  # check-out ignores the app-supplied id
     assert "CLOCK_SKEW" in payload["validation_flags"]
+    assert payload["review_status"] == "PENDING_REVIEW"
+
+
+async def test_check_out_before_its_check_in_201_flags_clock_skew(
+    client: TestClient, db_session: AsyncSession, test_settings: Settings
+) -> None:
+    # Two minutes earlier than the check-in — inside the 300 s tolerance of the other limits, so
+    # only the "check-out before check-in" limit fires.
+    seeded = await _seed_route(db_session, test_settings)
+    token = _login(client)
+    checked_in_at = datetime.now(UTC)
+    checkin = _post(client, token, seeded.qr_code.public_code, scanned_at=checked_in_at.isoformat())
+    assert checkin.status_code == 201, checkin.text
+    assert checkin.json()["validation_flags"] == []
+
+    response = _post_check_out(
+        client,
+        token,
+        seeded.qr_code.public_code,
+        scanned_at=(checked_in_at - timedelta(minutes=2)).isoformat(),
+    )
+
+    assert response.status_code == 201, response.text
+    payload = response.json()
+    assert payload["validation_flags"] == ["CLOCK_SKEW"]
+    assert payload["review_status"] == "PENDING_REVIEW"
+    execution = await db_session.get(Execution, uuid.UUID(payload["execution_id"]))
+    assert execution is not None
+    await db_session.refresh(execution)
+    assert execution.clock_skew_seconds == pytest.approx(120.0)
+
+
+async def test_check_out_in_the_future_201_flags_clock_skew(
+    client: TestClient, db_session: AsyncSession, test_settings: Settings
+) -> None:
+    seeded = await _seed_route(db_session, test_settings)
+    token = _login(client)
+    assert _post(client, token, seeded.qr_code.public_code).status_code == 201
+
+    response = _post_check_out(
+        client,
+        token,
+        seeded.qr_code.public_code,
+        scanned_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+    )
+
+    assert response.status_code == 201, response.text
+    payload = response.json()
+    assert payload["validation_flags"] == ["CLOCK_SKEW"]
     assert payload["review_status"] == "PENDING_REVIEW"
 
 

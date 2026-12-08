@@ -95,15 +95,25 @@ async def _working(
 
 
 async def _position(
-    db: AsyncSession, working: _Working, at: tuple[float, float], minutes_ago: int
+    db: AsyncSession,
+    working: _Working,
+    at: tuple[float, float],
+    minutes_ago: int,
+    *,
+    device_ahead: timedelta = timedelta(0),
 ) -> None:
+    """A fix the server received `minutes_ago` before `_NOW`, stamped by a device clock running
+    `device_ahead` of the server. `received_at` is set explicitly: its column default is the
+    database's wall clock, not the frozen `_NOW`."""
+    received_at = _NOW - timedelta(minutes=minutes_ago)
     db.add(
         WorkerPosition(
             field_worker_id=working.worker.id,
             route_id=working.route.id,
             latitude=at[0],
             longitude=at[1],
-            reported_at=_NOW - timedelta(minutes=minutes_ago),
+            reported_at=received_at + device_ahead,
+            received_at=received_at,
         )
     )
     await db.commit()
@@ -249,6 +259,22 @@ async def test_silence_releases_after_45_minutes(
     _assert_released(stops, ReleaseReason.LOCATION_SILENCE)
     assert [a.kind for a in alerts] == [AlertKind.BATCH_RELEASED]
     assert "sem enviar localização há mais de 45 min" in alerts[0].description
+
+
+async def test_a_device_clock_running_ahead_does_not_postpone_the_silence_release(
+    db_session: AsyncSession,
+) -> None:
+    # The last fix landed 50 min ago by the server clock, but the device stamped it an hour in
+    # the future: the silence clock reads `received_at`, so the route is still released.
+    working = await _working(db_session, allocated_minutes_ago=60)
+    await _position(db_session, working, _INSIDE, minutes_ago=50, device_ahead=timedelta(hours=1))
+
+    alerts = await run_release_scan(db_session, now=_NOW)
+
+    route_status, stops = await _route_state(db_session, working.route)
+    assert route_status is RouteStatus.PAUSED
+    _assert_released(stops, ReleaseReason.LOCATION_SILENCE)
+    assert [a.kind for a in alerts] == [AlertKind.BATCH_RELEASED]
 
 
 async def test_checkin_counts_as_activity(db_session: AsyncSession) -> None:

@@ -57,7 +57,7 @@ class ExecutionListItem(BaseModel):
     source: str
     evidence_count: int
     route_id: UUID
-    clock_skew_seconds: float | None  # app-reported device/server clock offset when flagged
+    clock_skew_seconds: float | None  # measured device skew (server minus device) when flagged
     appeal_id: UUID | None  # set on a `source=APPEAL` execution: the accepted appeal
 
 

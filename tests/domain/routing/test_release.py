@@ -11,6 +11,7 @@ import pytest_asyncio
 from app.core.config import Settings
 from app.db.session import build_engine, build_session_factory
 from app.domain.catalog.models import FieldWorker
+from app.domain.execution.models import QrScan
 from app.domain.monitoring.models import WorkerPosition
 from app.domain.routing.models import (
     ReleaseReason,
@@ -135,6 +136,7 @@ async def test_last_activity_at_picks_the_max(db_session: AsyncSession, latest: 
             latitude=-7.2150,
             longitude=-35.9100,
             reported_at=moments["position"],
+            received_at=moments["position"],
         )
     )
     worker = await db_session.get(FieldWorker, route.field_worker_id)
@@ -144,6 +146,36 @@ async def test_last_activity_at_picks_the_max(db_session: AsyncSession, latest: 
     )
 
     assert await last_activity_at(db_session, route=route) == _NOW - timedelta(minutes=5)
+
+
+async def test_last_activity_at_reads_the_server_clock_not_the_device(
+    db_session: AsyncSession,
+) -> None:
+    # Both reports stamped an hour ahead by the device; the server got them 20 min ago.
+    route = await _route(db_session, rooms=1)
+    received_at = _NOW - timedelta(minutes=20)
+    device_ahead = received_at + timedelta(hours=1)
+    db_session.add(
+        WorkerPosition(
+            field_worker_id=route.field_worker_id,
+            route_id=route.id,
+            latitude=-7.2150,
+            longitude=-35.9100,
+            reported_at=device_ahead,
+            received_at=received_at,
+        )
+    )
+    worker = await db_session.get(FieldWorker, route.field_worker_id)
+    assert worker is not None
+    execution = await make_check_in(
+        db_session, stop=route.stops[0], worker=worker, scanned_at=device_ahead
+    )
+    scan = await db_session.scalar(select(QrScan).where(QrScan.execution_id == execution.id))
+    assert scan is not None
+    scan.received_at = received_at
+    await db_session.flush()
+
+    assert await last_activity_at(db_session, route=route) == received_at
 
 
 async def test_last_activity_at_is_the_allocation_without_any_report(

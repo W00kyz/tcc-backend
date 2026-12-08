@@ -236,6 +236,41 @@ async def test_only_latest_position_per_worker(
     assert 0 <= positions[0]["age_seconds"] <= 120
 
 
+async def test_latest_position_is_chosen_by_server_receipt_not_device_time(
+    client: TestClient, db_session: AsyncSession
+) -> None:
+    # The stale fix was stamped an hour ahead by a wrong device clock; by `reported_at` it would
+    # pin itself as the latest. The board picks the one the server received last.
+    fx = await _seed_actors(db_session)
+    route = await _make_route(db_session, fx, status=RouteStatus.IN_PROGRESS)
+    now = datetime.now(UTC)
+    stale_ahead = WorkerPosition(
+        field_worker_id=fx.worker.id,
+        route_id=route.id,
+        latitude=-7.1,
+        longitude=-35.8,
+        reported_at=now + timedelta(hours=1),
+        received_at=now - timedelta(minutes=10),
+    )
+    fresh = WorkerPosition(
+        field_worker_id=fx.worker.id,
+        route_id=route.id,
+        latitude=-7.9,
+        longitude=-35.1,
+        reported_at=now - timedelta(seconds=30),
+        received_at=now - timedelta(seconds=30),
+    )
+    db_session.add_all([stale_ahead, fresh])
+    await db_session.commit()
+    token = _login(client, fx.manager.email)
+
+    body = _get_board(client, token)
+
+    positions = list(body["worker_positions"])
+    assert len(positions) == 1
+    assert positions[0]["latitude"] == -7.9
+
+
 # --- RBAC -----------------------------------------------------------------------------
 
 

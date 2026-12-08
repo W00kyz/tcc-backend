@@ -4,6 +4,7 @@ The schedule-window flag (layer 4 of Ruling 2) went with the planned arrival win
 import math
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 
 from app.domain.execution.models import GeoValidation
 
@@ -27,6 +28,7 @@ MIN_EVIDENCE_PHOTOS = 2
 # The app reports its measured clock offset (server minus device) on check-in/check-out; an offset
 # past this bound is implausible and routes the execution to review (spec §3.7, §4.2).
 # spec Ruling 7 open point 1 — this threshold belongs in system_settings eventually.
+# The same bound is the tolerance of the scan-time plausibility limits (`scan_time_skew`).
 _CLOCK_SKEW_THRESHOLD_SECONDS = 300
 
 
@@ -139,3 +141,57 @@ def clock_skew_flag(offset_seconds: float | None) -> list[str]:
     if offset_seconds is not None and abs(offset_seconds) > _CLOCK_SKEW_THRESHOLD_SECONDS:
         return [FLAG_CLOCK_SKEW]
     return []
+
+
+@dataclass(frozen=True)
+class ClockSkew:
+    """`flags` is `[FLAG_CLOCK_SKEW]` or `[]`; `seconds` is the measured deviation when flagged
+    (None otherwise), signed like `client_clock_offset_seconds`: server minus device."""
+
+    flags: list[str]
+    seconds: float | None
+
+
+def scan_time_skew(
+    *,
+    offset_seconds: float | None,
+    scanned_at: datetime,
+    received_at: datetime,
+    stop_created_at: datetime,
+    checked_in_at: datetime | None = None,
+) -> ClockSkew:
+    """Flag a scan whose device time is implausible, judged by the server clock: the app's
+    offset past the threshold (`clock_skew_flag`), a scan time more than the threshold after the
+    server received it or before the stop was allocated (`stop_created_at`), or a check-out
+    earlier than its own check-in (`checked_in_at`). Never refuses — the caller routes the
+    execution to review. `seconds` is the offset when it fired, else the distance to the
+    violated instant.
+
+        scan_time_skew(offset_seconds=None, scanned_at=t + timedelta(minutes=10), received_at=t,
+                       stop_created_at=t - timedelta(hours=1)) == ClockSkew(["CLOCK_SKEW"], -600.0)
+    """
+    if clock_skew_flag(offset_seconds):
+        return ClockSkew(flags=[FLAG_CLOCK_SKEW], seconds=offset_seconds)
+    deviation = _scan_time_deviation(scanned_at, received_at, stop_created_at, checked_in_at)
+    if deviation is None:
+        return ClockSkew(flags=[], seconds=None)
+    return ClockSkew(flags=[FLAG_CLOCK_SKEW], seconds=deviation)
+
+
+def _scan_time_deviation(
+    scanned_at: datetime,
+    received_at: datetime,
+    stop_created_at: datetime,
+    checked_in_at: datetime | None,
+) -> float | None:
+    """Server-minus-device seconds implied by the first limit `scanned_at` violates, or None."""
+    ahead_of_receipt = (scanned_at - received_at).total_seconds()
+    if ahead_of_receipt > _CLOCK_SKEW_THRESHOLD_SECONDS:
+        return -ahead_of_receipt  # the device clock runs ahead of the server
+    before_allocation = (stop_created_at - scanned_at).total_seconds()
+    if before_allocation > _CLOCK_SKEW_THRESHOLD_SECONDS:
+        return before_allocation  # the device clock runs behind the server
+    # Both scans read the same device clock, so no tolerance: time cannot run backwards.
+    if checked_in_at is not None and scanned_at < checked_in_at:
+        return (checked_in_at - scanned_at).total_seconds()
+    return None

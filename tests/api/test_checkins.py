@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
+import pytest
 from app.api.deps import get_campus_today, get_now
 from app.core.config import Settings
 from app.core.security import hash_password
@@ -310,6 +311,42 @@ async def test_check_in_echoes_app_supplied_execution_id_and_flags_clock_skew(
     assert payload["execution_id"] == execution_id
     assert "CLOCK_SKEW" in payload["validation_flags"]
     assert payload["review_status"] == "PENDING_REVIEW"
+
+
+@pytest.mark.parametrize(
+    ("scanned_shift", "expected_skew"),
+    [
+        # Ten minutes past the server's receipt: the device clock runs ahead.
+        (timedelta(minutes=10), -600.0),
+        # Two hours before the stop was allocated (the seed allocates it now): runs behind.
+        (-timedelta(hours=2), 7200.0),
+    ],
+)
+async def test_check_in_with_implausible_scan_time_201_flags_clock_skew(
+    client: TestClient,
+    db_session: AsyncSession,
+    test_settings: Settings,
+    scanned_shift: timedelta,
+    expected_skew: float,
+) -> None:
+    # No offset from the app: the server's own limits catch the device clock.
+    seeded = await _seed_route(db_session, test_settings)
+    token = _login(client)
+    now = datetime.now(UTC)
+    cast(FastAPI, client.app).dependency_overrides[get_now] = lambda: now
+
+    response = _post(
+        client, token, seeded.qr_code.public_code, scanned_at=(now + scanned_shift).isoformat()
+    )
+
+    assert response.status_code == 201, response.text
+    payload = response.json()
+    assert payload["validation_flags"] == ["CLOCK_SKEW"]
+    assert payload["review_status"] == "PENDING_REVIEW"
+    execution = await db_session.get(Execution, uuid.UUID(payload["execution_id"]))
+    assert execution is not None
+    await db_session.refresh(execution)
+    assert execution.clock_skew_seconds == pytest.approx(expected_skew, abs=5)
 
 
 async def test_check_in_revoked_qr_422(

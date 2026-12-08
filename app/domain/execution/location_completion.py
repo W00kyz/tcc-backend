@@ -26,7 +26,7 @@ from app.domain.execution.service import (
 from app.domain.execution.validation import (
     FLAG_INSUFFICIENT_EVIDENCE,
     MIN_EVIDENCE_PHOTOS,
-    clock_skew_flag,
+    scan_time_skew,
 )
 from app.domain.routing.models import Route, RouteStop, RouteStopStatus
 
@@ -81,7 +81,8 @@ async def complete_by_location(
     """Finish a place stop: one execution with `checked_in_at == checked_out_at == completed_at`,
     no QR scan, the stop DONE. A replay of `idempotency_key` returns the first execution.
     Missing evidence (`requires_evidence` with fewer than `MIN_EVIDENCE_PHOTOS` photos) and a
-    skewed device clock flag the execution for review, never refuse it; the photos arrive later
+    skewed device clock — the app's offset or a `completed_at` outside the plausible limits
+    (`scan_time_skew`) — flag the execution for review, never refuse it; the photos arrive later
     through the evidence endpoint, keyed by `execution_id`. `now` is the server clock.
 
         execution = await complete_by_location(db, route=route, worker_id=worker.id, ...)
@@ -99,8 +100,13 @@ async def complete_by_location(
     if distance_m > radius_m:
         raise OutOfRadius(distance_m, radius_m)
 
-    skew_flags = clock_skew_flag(client_clock_offset_seconds)
-    flags = sorted({*skew_flags, *await _evidence_flags(db, stop, execution_id)})
+    skew = scan_time_skew(
+        offset_seconds=client_clock_offset_seconds,
+        scanned_at=completed_at,
+        received_at=now,
+        stop_created_at=stop.created_at,
+    )
+    flags = sorted({*skew.flags, *await _evidence_flags(db, stop, execution_id)})
     execution = Execution(
         # The offline app owns the id so evidence uploaded later finds this row (spec Ruling 7).
         id=execution_id,
@@ -113,7 +119,7 @@ async def complete_by_location(
         idempotency_key=idempotency_key,
         review_status=ExecutionReviewStatus.PENDING_REVIEW if flags else ExecutionReviewStatus.NONE,
         validation_flags=flags,
-        clock_skew_seconds=client_clock_offset_seconds if skew_flags else None,
+        clock_skew_seconds=skew.seconds,
         complaints_suggestions=(complaints_suggestions or "").strip() or None,
     )
     db.add(execution)

@@ -33,8 +33,8 @@ from app.domain.execution.validation import (
     FLAG_QR_SUPERSEDED,
     MIN_EVIDENCE_PHOTOS,
     Candidate,
-    clock_skew_flag,
     resolve_room,
+    scan_time_skew,
 )
 from app.domain.qr.crypto import QrPayload, decode_qr_payload
 from app.domain.qr.models import QrCode, QrCodeStatus
@@ -120,7 +120,8 @@ async def check_in(
     IN_PROGRESS. Pass `chosen_route_stop_id` on the re-submit after an `AmbiguousRoom`;
     `latitude`/`longitude` are `None` when the device has no GPS fix. The offline app supplies
     `execution_id` so a retried check-in re-uses the same row, and reports its measured
-    `client_clock_offset_seconds` (server minus device clock) so implausible skew is flagged.
+    `client_clock_offset_seconds` (server minus device clock) so implausible skew is flagged; a
+    `scanned_at` after `now` or before the stop was allocated is flagged too (`scan_time_skew`).
     `now` is the server clock: `synced_at`, the scan's `received_at`, the appeal window."""
     existing = await db.scalar(
         select(Execution).where(Execution.idempotency_key == idempotency_key)
@@ -156,8 +157,13 @@ async def check_in(
 
     resolved = resolution.resolved
     stop = stops[resolved.route_stop_id]
-    skew_flags = clock_skew_flag(client_clock_offset_seconds)
-    flags = _merge_flags(resolution.flags, qr_flags, skew_flags)
+    skew = scan_time_skew(
+        offset_seconds=client_clock_offset_seconds,
+        scanned_at=scanned_at,
+        received_at=now,
+        stop_created_at=stop.created_at,
+    )
+    flags = _merge_flags(resolution.flags, qr_flags, skew.flags)
 
     execution = Execution(
         # The offline app owns the id so a retry lands on the same row (spec Ruling 7).
@@ -170,7 +176,7 @@ async def check_in(
         idempotency_key=idempotency_key,
         review_status=ExecutionReviewStatus.PENDING_REVIEW if flags else ExecutionReviewStatus.NONE,
         validation_flags=flags,
-        clock_skew_seconds=client_clock_offset_seconds if skew_flags else None,
+        clock_skew_seconds=skew.seconds,
     )
     db.add(execution)
     await db.flush()
@@ -215,9 +221,10 @@ async def check_out(
     flags into the execution and marks the stop DONE. `execution_id`
     is accepted for API symmetry with check-in but ignored here — check-out resolves the open
     execution by floor, it does not create one. `client_clock_offset_seconds` still flags
-    implausible skew. `complaints_suggestions` is stored stripped, blank as NULL. A stop that
-    requires evidence with fewer than `MIN_EVIDENCE_PHOTOS` photos is flagged, never rejected.
-    `now` is the server clock, as for the check-in."""
+    implausible skew, and so does a scan time outside the plausible limits — including one
+    earlier than the check-in's (`scan_time_skew`). `complaints_suggestions` is stored stripped,
+    blank as NULL. A stop that requires evidence with fewer than `MIN_EVIDENCE_PHOTOS` photos
+    is flagged, never rejected. `now` is the server clock, as for the check-in."""
     _ = execution_id  # unused: check-out closes an existing execution, never creates one
     existing = await db.scalar(
         select(Execution).where(Execution.checkout_idempotency_key == checkout_idempotency_key)
@@ -263,16 +270,22 @@ async def check_out(
     )
 
     previous_flags = set(execution.validation_flags)
-    skew_flags = clock_skew_flag(client_clock_offset_seconds)
+    skew = scan_time_skew(
+        offset_seconds=client_clock_offset_seconds,
+        scanned_at=scanned_at,
+        received_at=now,
+        stop_created_at=stop.created_at,
+        checked_in_at=execution.checked_in_at,
+    )
     evidence_flags = (
         [FLAG_INSUFFICIENT_EVIDENCE]
         if stop.requires_evidence
         and await count_execution_photos(db, execution.id) < MIN_EVIDENCE_PHOTOS
         else []
     )
-    checkout_flags = _merge_flags(resolution.flags, qr_flags, skew_flags, evidence_flags)
-    if skew_flags and execution.clock_skew_seconds is None:
-        execution.clock_skew_seconds = client_clock_offset_seconds
+    checkout_flags = _merge_flags(resolution.flags, qr_flags, skew.flags, evidence_flags)
+    if skew.flags and execution.clock_skew_seconds is None:
+        execution.clock_skew_seconds = skew.seconds
     merged = previous_flags | set(checkout_flags)
     execution.validation_flags = sorted(merged)
     if merged - previous_flags:

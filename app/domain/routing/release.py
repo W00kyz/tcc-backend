@@ -15,6 +15,7 @@ from datetime import datetime
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from app.domain.audit.service import record_audit_trail
 from app.domain.execution.models import Execution, QrScan
@@ -131,15 +132,18 @@ async def last_activity_at(db: AsyncSession, *, route: Route) -> datetime:
     """The latest sign of life of the route's worker: the last batch handed out, the last GPS
     position, or the last QR scan (check-in or check-out) — the location-silence clock (spec
     §7.3). A scan counts so that a worker without background-location permission, working with
-    the app open, is never taken for silent. Device clocks (`reported_at`, `scanned_at`), the
-    same ones the app's own silence warning reads.
+    the app open, is never taken for silent.
+
+    IMPORTANT: server clocks only (`received_at` of positions and scans). The device's
+    `reported_at`/`scanned_at` are not trusted here: a clock running ahead would keep a silent
+    route alive. The cost is that an offline backlog synced late counts as activity at sync time.
 
         silent = await last_activity_at(db, route=route) < now - timedelta(minutes=45)
     """
     last_position = await db.scalar(
-        select(func.max(WorkerPosition.reported_at)).where(WorkerPosition.route_id == route.id)
+        select(func.max(WorkerPosition.received_at)).where(WorkerPosition.route_id == route.id)
     )
-    last_scan = await last_scan_at(db, route=route)
+    last_scan = await _latest_scan_moment(db, route=route, moment=QrScan.received_at)
     # A route with stops always has `last_allocated_at`; `created_at` only backs a route that
     # never got a batch, so the clock still starts somewhere.
     moments = [route.last_allocated_at, last_position, last_scan]
@@ -148,14 +152,22 @@ async def last_activity_at(db: AsyncSession, *, route: Route) -> datetime:
 
 async def last_scan_at(db: AsyncSession, *, route: Route) -> datetime | None:
     """The device time of the route's latest QR scan, check-in or check-out — the worker was on
-    campus then, every point is. None before the first scan.
+    campus then, every point is. None before the first scan. Device time on purpose: the
+    out-of-campus check compares it with the positions' device times.
 
         seen_on_campus = await last_scan_at(db, route=route)
     """
-    scanned_at: datetime | None = await db.scalar(
-        select(func.max(QrScan.scanned_at))
+    return await _latest_scan_moment(db, route=route, moment=QrScan.scanned_at)
+
+
+async def _latest_scan_moment(
+    db: AsyncSession, *, route: Route, moment: InstrumentedAttribute[datetime]
+) -> datetime | None:
+    """The max of `moment` (a `QrScan` timestamp column) over the route's scans."""
+    latest: datetime | None = await db.scalar(
+        select(func.max(moment))
         .join(Execution, QrScan.execution_id == Execution.id)
         .join(RouteStop, Execution.route_stop_id == RouteStop.id)
         .where(RouteStop.route_id == route.id)
     )
-    return scanned_at
+    return latest

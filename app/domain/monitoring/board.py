@@ -282,14 +282,22 @@ async def _latest_positions(
     db: AsyncSession, worker_ids: Sequence[uuid.UUID]
 ) -> Sequence[WorkerPosition]:
     """The newest `worker_positions` row per worker in one query. `DISTINCT ON (field_worker_id)`
-    with a matching leading ORDER BY keeps the first row of each worker group — the latest fix."""
+    with a matching leading ORDER BY keeps the first row of each worker group — the latest fix.
+
+    IMPORTANT: newest by `received_at` (server clock), not the device's `reported_at`: a device
+    clock running ahead would pin a stale fix as the latest. `reported_at` only breaks ties —
+    a backlog synced in one request shares its `received_at`."""
     if not worker_ids:
         return []
     stmt = (
         select(WorkerPosition)
         .where(WorkerPosition.field_worker_id.in_(worker_ids))
         .distinct(WorkerPosition.field_worker_id)
-        .order_by(WorkerPosition.field_worker_id, WorkerPosition.reported_at.desc())
+        .order_by(
+            WorkerPosition.field_worker_id,
+            WorkerPosition.received_at.desc(),
+            WorkerPosition.reported_at.desc(),
+        )
     )
     return (await db.scalars(stmt)).all()
 

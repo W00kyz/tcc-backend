@@ -301,6 +301,22 @@ async def test_a_skewed_device_clock_is_flagged_past_300_seconds(
     assert steady.clock_skew_seconds is None
 
 
+async def test_a_completion_time_in_the_future_is_flagged_without_an_offset(
+    db_session: AsyncSession,
+) -> None:
+    # The app sent no offset; the server's own limit catches a device clock 10 min ahead.
+    seed = await _seed(db_session)
+
+    execution = await _complete(
+        db_session, seed, completed_at=datetime.now(UTC) + timedelta(minutes=10)
+    )
+
+    assert execution.validation_flags == ["CLOCK_SKEW"]
+    assert execution.clock_skew_seconds == pytest.approx(-600.0, abs=5)
+    assert execution.review_status is ExecutionReviewStatus.PENDING_REVIEW
+    assert seed.stop.status is RouteStopStatus.DONE  # flagged, never refused
+
+
 async def _seed_second(db: AsyncSession) -> _Seed:
     """Another independent worker, place and route (unique names and CNPJ per seed)."""
     service_type = await make_service_type(db, company_name="Verde", type_name="Jardinagem")

@@ -1,4 +1,5 @@
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.domain.execution.models import GeoValidation
@@ -8,8 +9,10 @@ from app.domain.execution.validation import (
     FLAG_OUT_OF_RADIUS,
     Candidate,
     ChosenStopNotOnFloor,
+    ClockSkew,
     clock_skew_flag,
     resolve_room,
+    scan_time_skew,
 )
 
 
@@ -131,3 +134,62 @@ def test_clock_skew_flag_large_positive_offset_flags() -> None:
 
 def test_clock_skew_flag_large_negative_offset_flags() -> None:
     assert clock_skew_flag(-600.0) == [FLAG_CLOCK_SKEW]
+
+
+# --- scan_time_skew: plausibility limits judged by the server clock ---------------------------
+
+_RECEIVED = datetime(2026, 10, 20, 13, 0, tzinfo=UTC)
+_ALLOCATED = _RECEIVED - timedelta(hours=1)
+
+
+def _skew(
+    scanned_at: datetime,
+    *,
+    offset_seconds: float | None = None,
+    checked_in_at: datetime | None = None,
+) -> ClockSkew:
+    return scan_time_skew(
+        offset_seconds=offset_seconds,
+        scanned_at=scanned_at,
+        received_at=_RECEIVED,
+        stop_created_at=_ALLOCATED,
+        checked_in_at=checked_in_at,
+    )
+
+
+def test_scan_time_skew_within_limits_is_clean() -> None:
+    # Up to the 300 s tolerance on either side: a few minutes of drift is not worth a review.
+    assert _skew(_RECEIVED + timedelta(seconds=300)) == ClockSkew(flags=[], seconds=None)
+    assert _skew(_ALLOCATED - timedelta(seconds=300)) == ClockSkew(flags=[], seconds=None)
+    assert _skew(_RECEIVED - timedelta(minutes=30)) == ClockSkew(flags=[], seconds=None)
+
+
+def test_scan_time_skew_flags_a_scan_in_the_future() -> None:
+    # The device read 10 min after the server received the scan: its clock runs ahead.
+    assert _skew(_RECEIVED + timedelta(minutes=10)) == ClockSkew([FLAG_CLOCK_SKEW], -600.0)
+
+
+def test_scan_time_skew_flags_a_scan_before_the_stop_was_allocated() -> None:
+    assert _skew(_ALLOCATED - timedelta(minutes=10)) == ClockSkew([FLAG_CLOCK_SKEW], 600.0)
+
+
+def test_scan_time_skew_flags_a_check_out_before_its_check_in() -> None:
+    checked_in_at = _RECEIVED - timedelta(minutes=5)
+    skew = _skew(checked_in_at - timedelta(seconds=30), checked_in_at=checked_in_at)
+    assert skew == ClockSkew([FLAG_CLOCK_SKEW], 30.0)
+
+
+def test_scan_time_skew_check_out_after_its_check_in_is_clean() -> None:
+    checked_in_at = _RECEIVED - timedelta(minutes=5)
+    assert _skew(_RECEIVED, checked_in_at=checked_in_at).flags == []
+
+
+def test_scan_time_skew_reports_the_app_offset_when_it_fires() -> None:
+    # Both the offset and the future limit fire: the app's measurement is the better estimate.
+    skew = _skew(_RECEIVED + timedelta(minutes=10), offset_seconds=-610.0)
+    assert skew == ClockSkew([FLAG_CLOCK_SKEW], -610.0)
+
+
+def test_scan_time_skew_small_offset_does_not_hide_an_implausible_scan_time() -> None:
+    skew = _skew(_RECEIVED + timedelta(minutes=10), offset_seconds=5.0)
+    assert skew == ClockSkew([FLAG_CLOCK_SKEW], -600.0)

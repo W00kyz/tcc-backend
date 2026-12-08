@@ -77,7 +77,7 @@ class ExecutionListRow:
     source: str
     evidence_count: int
     route_id: UUID
-    clock_skew_seconds: float | None  # app-reported device/server offset, set only when flagged
+    clock_skew_seconds: float | None  # measured skew (server minus device), set only when flagged
     appeal_id: UUID | None  # the accepted appeal an `APPEAL` execution came from; None for `APP`
 
 
