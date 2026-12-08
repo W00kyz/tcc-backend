@@ -27,7 +27,7 @@ from app.core.mail import RecordingMailer
 from app.core.security import hash_password
 from app.domain.catalog.models import FieldWorker
 from app.domain.identity.models import User, UserRole
-from app.domain.monitoring.models import Alert, AlertKind
+from app.domain.monitoring.models import Alert, AlertKind, AlertStatus
 from app.domain.monitoring.release_scan import run_release_scan
 from app.domain.qr.crypto import sign_qr_payload
 from app.domain.qr.models import QrCode
@@ -133,10 +133,11 @@ def _serve(
     assert out.status_code == 201, out.text
 
 
-def _alerts(client: TestClient, manager: dict[str, str], kind: AlertKind) -> list[dict[str, Any]]:
-    response = client.get("/alerts", headers=manager)
-    assert response.status_code == 200, response.text
-    return [alert for alert in response.json() if alert["kind"] == kind.value]
+async def _alerts(db: AsyncSession, kind: AlertKind) -> list[Alert]:
+    """The alerts of `kind` as the API left them (populate_existing: the API commits through its
+    own session, so rows this session already holds are re-read, not served stale)."""
+    stmt = select(Alert).where(Alert.kind == kind).execution_options(populate_existing=True)
+    return list((await db.scalars(stmt)).all())
 
 
 async def test_automatic_allocation_day_end_to_end(
@@ -232,10 +233,10 @@ async def test_automatic_allocation_day_end_to_end(
         headers=ana,
     )
     assert reported.status_code == 201, reported.text
-    (impeded_alert,) = _alerts(client, manager, AlertKind.POINT_IMPEDED)
-    assert impeded_alert["route_id"] == route_a
-    assert impeded_alert["route_stop_id"] == impeded["id"]
-    assert impeded_alert["status"] == "OPEN"
+    (impeded_alert,) = await _alerts(db, AlertKind.POINT_IMPEDED)
+    assert str(impeded_alert.route_id) == route_a
+    assert str(impeded_alert.route_stop_id) == impeded["id"]
+    assert impeded_alert.status is AlertStatus.OPEN
     day_a = client.get("/routes/me", headers=ana).json()["route"]
     status_by_stop = {stop["id"]: stop["status"] for stop in day_a["stops"]}
     assert status_by_stop[impeded["id"]] == "RELEASED"
@@ -302,7 +303,7 @@ async def test_automatic_allocation_day_end_to_end(
     )
     assert filed.status_code == 201, filed.text
     assert filed.json()["status"] == "PENDING"
-    assert len(_alerts(client, manager, AlertKind.APPEAL_FILED)) == 1
+    assert len(await _alerts(db, AlertKind.APPEAL_FILED)) == 1
     accepted = client.post(f"/appeals/{filed.json()['id']}/accept", json={}, headers=manager)
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["status"] == "ACCEPTED"

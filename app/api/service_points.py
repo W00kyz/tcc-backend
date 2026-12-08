@@ -1,5 +1,7 @@
-"""Service point CRUD for managers/admins (RF06). A point is located by its building: the
-server writes its coordinates (app/domain/catalog/points.py), the API never takes them."""
+"""Service point listing, editing and deletion for managers/admins (RF06); a point is created
+through its room (`POST /rooms/{id}/services`) or place (`POST /places/{id}/services`). A point is
+located by its building: the server writes its coordinates (app/domain/catalog/points.py), the
+API never takes them."""
 
 from dataclasses import asdict
 from typing import Annotated, Literal
@@ -14,9 +16,7 @@ from sqlalchemy.orm import selectinload
 from app.api.deletion_impact import DeletionImpactOut
 from app.api.deps import require_role
 from app.api.point_checks import (
-    add_audited_point,
     reject_repeated_service,
-    require_floor_location,
     require_service_type,
 )
 from app.db.session import get_db
@@ -45,16 +45,6 @@ class ServicePointOut(BaseModel):
     service_type_name: str | None
     room_id: UUID | None
     active: bool
-
-
-class ServicePointCreateRequest(BaseModel):
-    # A point is located by its building (its outline's centre), never by coordinates sent here.
-    model_config = ConfigDict(extra="forbid")
-
-    floor_id: UUID
-    name: str
-    description: str
-    service_type_id: UUID
 
 
 class ServicePointUpdateRequest(BaseModel):
@@ -112,34 +102,6 @@ async def list_service_points(
         )
     points = (await db.scalars(query)).all()
     return [point_to_out(point) for point in points]
-
-
-@router.post("", response_model=ServicePointOut, status_code=status.HTTP_201_CREATED)
-async def create_service_point(
-    body: ServicePointCreateRequest,
-    actor: Annotated[User, Depends(require_role(UserRole.MANAGER, UserRole.ADMIN))],
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> ServicePointOut:
-    # BUG FIX (Finding I2.2): without this check, an unknown floor_id only fails
-    # later at the ServicePoint insert's FK constraint, surfacing as an unhandled
-    # IntegrityError (500) instead of a clean 404 — same existence-check-before-write pattern
-    # as update_floor in app/api/floors.py.
-    floor = await db.get(Floor, body.floor_id)
-    if floor is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f'Floor "{body.floor_id}" not found.')
-    location = await require_floor_location(db, floor)
-    service_type = await require_service_type(db, body.service_type_id)
-    point = await add_audited_point(
-        db,
-        actor,
-        floor_id=body.floor_id,
-        name=body.name,
-        description=body.description,
-        service_type=service_type,
-        location=location,
-    )
-    await db.commit()
-    return point_to_out(point)
 
 
 async def _reject_retype_clash(

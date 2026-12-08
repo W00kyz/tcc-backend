@@ -1,4 +1,4 @@
-"""Routes: the manager list and detail (RF41), the field worker's day (`GET /routes/me` — RF27)
+"""Routes: the manager list (RF41), the field worker's day (`GET /routes/me` — RF27)
 and its live first leg (`GET /routes/me/approach`), and the automatic allocation that creates
 them (`POST /routes/start`, `POST /routes/{id}/next-batch` — spec 2026-10-20-alocacao-automatica
 §6.2); nobody builds a route by hand. The `RouteOut` read model lives in `app.api.route_view` so
@@ -283,12 +283,3 @@ async def _allocation_out(db: AsyncSession, result: AllocationResult) -> Allocat
     assert route is not None  # just written in this session
     radius_m = (await get_settings_row(db)).check_radius_meters
     return AllocationOut(route=_to_route_out(route, radius_m), pool_empty=result.pool_empty)
-
-
-@router.get("/{route_id}", response_model=RouteOut)
-async def get_route(route_id: UUID, _actor: _Manager, db: _Db) -> RouteOut:
-    # MANAGER/ADMIN only — the FIELD_WORKER-owner path is `GET /routes/me`.
-    route = await _load_route(db, route_id)
-    if route is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f'Route "{route_id}" not found.')
-    return _to_route_out(route, (await get_settings_row(db)).check_radius_meters)

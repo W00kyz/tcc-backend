@@ -1,6 +1,6 @@
-"""Checks and the insert that every way of creating a service point shares: `POST
-/service-points`, the room endpoints (`POST /rooms`, `POST /rooms/{id}/services`) and the place
-endpoints (`POST /places`, `POST /places/{id}/services`)."""
+"""Checks and the insert that every way of creating a service point shares: the room endpoints
+(`POST /rooms`, `POST /rooms/{id}/services`) and the place endpoints (`POST /places`,
+`POST /places/{id}/services`)."""
 
 from typing import Literal
 from uuid import UUID

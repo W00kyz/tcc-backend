@@ -310,49 +310,6 @@ async def _make_alert(
     return alert
 
 
-async def test_get_alerts_filters_by_status_and_route(
-    client: TestClient, db_session: AsyncSession
-) -> None:
-    fx = await _seed_actors(db_session)
-    route_a = await _make_route(db_session, fx, route_date=_TODAY - timedelta(days=1))
-    route_b = await _make_route(db_session, fx)
-    await _make_alert(db_session, fx, route_a, status=AlertStatus.OPEN)
-    await _make_alert(db_session, fx, route_a, status=AlertStatus.RESOLVED)
-    await _make_alert(db_session, fx, route_b, status=AlertStatus.OPEN)
-    await db_session.commit()
-    token = _login(client, fx.manager.email)
-
-    everything = client.get("/alerts", headers=_auth(token))
-    assert {row["status"] for row in everything.json()} == {"OPEN", "RESOLVED"}
-    assert len(everything.json()) == 3
-
-    open_only = client.get("/alerts?status=OPEN", headers=_auth(token))
-    assert [row["status"] for row in open_only.json()] == ["OPEN", "OPEN"]
-
-    by_route = client.get(f"/alerts?route_id={route_a.id}", headers=_auth(token))
-    assert {row["route_id"] for row in by_route.json()} == {str(route_a.id)}
-
-
-async def test_day_level_alert_is_listed_without_a_route(
-    client: TestClient, db_session: AsyncSession
-) -> None:
-    fx = await _seed_actors(db_session)
-    db_session.add(
-        Alert(
-            kind=AlertKind.POINTS_UNSERVED,
-            severity=AlertSeverity.WARNING,
-            dedup_key=f"POINTS_UNSERVED:{_TODAY}",
-            description="3 pontos não atendidos hoje",
-        )
-    )
-    await db_session.commit()
-    token = _login(client, fx.manager.email)
-
-    rows = client.get("/alerts", headers=_auth(token)).json()
-
-    assert [(row["kind"], row["route_id"]) for row in rows] == [("POINTS_UNSERVED", None)]
-
-
 async def test_acknowledge_sets_status_and_actor_and_audits(
     client: TestClient, db_session: AsyncSession
 ) -> None:
@@ -430,7 +387,9 @@ async def test_alert_endpoints_forbid_field_worker(
     await db_session.commit()
     token = _login(client, fx.worker_user.email)
 
-    assert client.get("/alerts", headers=_auth(token)).status_code == 403
+    unknown = "00000000-0000-0000-0000-000000000000"
+    assert client.post(f"/alerts/{unknown}/acknowledge", headers=_auth(token)).status_code == 403
+    assert client.post(f"/alerts/{unknown}/resolve", headers=_auth(token)).status_code == 403
 
 
 # --- configurable alert rules (spec §2 Ruling 8) ---------------------------------------

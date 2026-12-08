@@ -26,22 +26,6 @@ class AlertAlreadyResolved(AlertError):
     """The alert is RESOLVED and cannot be acknowledged again — mapped to 409."""
 
 
-async def list_alerts(
-    db: AsyncSession,
-    *,
-    status: AlertStatus | None = None,
-    route_id: uuid.UUID | None = None,
-) -> Sequence[Alert]:
-    """The manager dashboard's alert list, newest first. Both filters are optional and AND
-    together when both are given."""
-    stmt = select(Alert).order_by(Alert.created_at.desc())
-    if status is not None:
-        stmt = stmt.where(Alert.status == status)
-    if route_id is not None:
-        stmt = stmt.where(Alert.route_id == route_id)
-    return (await db.scalars(stmt)).all()
-
-
 async def acknowledge_alert(db: AsyncSession, *, alert: Alert, actor_id: uuid.UUID) -> Alert:
     """Move an OPEN alert to ACKNOWLEDGED and stamp the manager (Cenário 5 step 7).
 

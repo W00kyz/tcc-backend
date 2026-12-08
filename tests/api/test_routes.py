@@ -390,7 +390,7 @@ async def test_routes_me_follows_the_campus_day_not_the_server_date(
     assert response.json()["route"]["id"] == str(campus_day_route.id)
 
 
-# --- GET /routes, GET /routes/{id} (manager) -------------------------------------------
+# --- GET /routes (manager) -------------------------------------------------------------
 
 
 async def test_list_routes_filters_by_date_worker_and_status(
@@ -432,18 +432,7 @@ async def test_list_routes_invalid_status_is_422(
     assert "PLANNED" in response.json()["detail"]
 
 
-async def test_get_route_by_id_404_for_unknown(
-    client: TestClient, db_session: AsyncSession
-) -> None:
-    manager, _worker_user, _workers, _points = await _seed_actors_and_points(db_session)
-    token = _login(client, manager.email)
-
-    response = client.get(f"/routes/{uuid4()}", headers=_auth(token))
-
-    assert response.status_code == 404
-
-
-async def test_get_route_by_id_returns_full_shape(
+async def test_listed_route_has_the_full_shape(
     client: TestClient, db_session: AsyncSession
 ) -> None:
     manager, _worker_user, workers, points = await _seed_actors_and_points(db_session)
@@ -453,10 +442,10 @@ async def test_get_route_by_id_returns_full_shape(
     await db_session.commit()
     token = _login(client, manager.email)
 
-    response = client.get(f"/routes/{route.id}", headers=_auth(token))
+    response = client.get("/routes", headers=_auth(token))
 
     assert response.status_code == 200
-    body = response.json()
+    (body,) = response.json()
     assert body["id"] == str(route.id)
     assert body["status"] == "IN_PROGRESS"
     assert len(body["stops"]) == 2
@@ -470,7 +459,6 @@ async def test_field_worker_cannot_read_manager_routes(
     token = _login(client, worker_user.email)
 
     assert client.get("/routes", headers=_auth(token)).status_code == 403
-    assert client.get(f"/routes/{uuid4()}", headers=_auth(token)).status_code == 403
 
 
 @pytest.mark.parametrize(

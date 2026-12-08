@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -24,7 +24,6 @@ from app.domain.monitoring.alerts_service import (
     acknowledge_alert,
     get_alert_rule,
     list_alert_rules,
-    list_alerts,
     resolve_alert,
     update_alert_rule,
 )
@@ -184,18 +183,6 @@ async def _load_alert(db: AsyncSession, alert_id: UUID) -> Alert:
     if alert is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f'Alert "{alert_id}" not found.')
     return alert
-
-
-@router.get("/alerts", response_model=list[AlertOut])
-async def get_alerts(
-    _actor: _Manager,
-    db: _Db,
-    alert_status: Annotated[AlertStatus | None, Query(alias="status")] = None,
-    route_id: UUID | None = None,
-) -> list[AlertOut]:
-    """RF41 — the dashboard's alert list, optionally filtered by `status` and/or `route_id`."""
-    rows = await list_alerts(db, status=alert_status, route_id=route_id)
-    return [_to_alert_out(alert) for alert in rows]
 
 
 @router.post("/alerts/{alert_id}/acknowledge", response_model=AlertOut)

@@ -1,6 +1,7 @@
 import uuid
 
 import pytest
+from app.api.point_checks import add_audited_point
 from app.core.security import hash_password
 from app.domain.audit.models import AuditTrail
 from app.domain.catalog.models import (
@@ -10,9 +11,9 @@ from app.domain.catalog.models import (
     ServicePoint,
     ServiceType,
 )
+from app.domain.catalog.points import floor_location
 from app.domain.identity.models import User, UserRole
 from fastapi.testclient import TestClient
-from httpx2 import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,72 +64,24 @@ async def _seed_floor(
     return manager, floor, service_type
 
 
-def _create_point(
-    client: TestClient, token: str, floor_id: object, service_type_id: object, **extra: object
-) -> Response:
-    return client.post(
-        "/service-points",
-        json={
-            "floor_id": str(floor_id),
-            "service_type_id": str(service_type_id),
-            "name": "Sala 101",
-            "description": "Aula",
-            **extra,
-        },
-        headers={"Authorization": f"Bearer {token}"},
+async def _seed_point(
+    db_session: AsyncSession, actor: User, floor: Floor, service_type: ServiceType
+) -> str:
+    """A floor point at its building's centre, inserted the way every creating endpoint does."""
+    location = await floor_location(db_session, floor)
+    assert location is not None
+    point = await add_audited_point(
+        db_session,
+        actor,
+        floor_id=floor.id,
+        name="Sala 101",
+        description="Aula",
+        service_type=service_type,
+        location=location,
     )
-
-
-async def test_a_point_takes_its_building_centroid(
-    client: TestClient, db_session: AsyncSession
-) -> None:
-    """A point has no location of its own: it is where its building is."""
-    manager, floor, service_type = await _seed_floor(db_session)
-
-    response = _create_point(client, _login(client, manager.email), floor.id, service_type.id)
-
-    assert response.status_code == 201, response.text
-    assert response.json()["latitude"] == pytest.approx(-7.2145)
-    assert response.json()["longitude"] == pytest.approx(-35.9085)
-
-
-async def test_coordinates_in_the_body_are_refused(
-    client: TestClient, db_session: AsyncSession
-) -> None:
-    manager, floor, service_type = await _seed_floor(db_session)
-
-    response = _create_point(
-        client,
-        _login(client, manager.email),
-        floor.id,
-        service_type.id,
-        latitude=-7.2,
-        longitude=-35.9,
-    )
-
-    assert response.status_code == 422
-
-
-async def test_a_point_needs_a_building_outline(
-    client: TestClient, db_session: AsyncSession
-) -> None:
-    manager, floor, service_type = await _seed_floor(db_session, footprint=None)
-
-    response = _create_point(client, _login(client, manager.email), floor.id, service_type.id)
-
-    assert response.status_code == 422
-    assert "outline" in response.json()["detail"]
-
-
-async def test_creating_a_service_point_for_an_unknown_floor_returns_404(
-    client: TestClient, db_session: AsyncSession
-) -> None:
-    """Regression test for Finding I2.2."""
-    manager, _floor, service_type = await _seed_floor(db_session)
-
-    response = _create_point(client, _login(client, manager.email), uuid.uuid4(), service_type.id)
-
-    assert response.status_code == 404
+    point_id = str(point.id)
+    await db_session.commit()
+    return point_id
 
 
 async def test_redrawing_the_outline_moves_its_points(
@@ -136,7 +89,7 @@ async def test_redrawing_the_outline_moves_its_points(
 ) -> None:
     manager, floor, service_type = await _seed_floor(db_session)
     token = _login(client, manager.email)
-    point_id = _create_point(client, token, floor.id, service_type.id).json()["id"]
+    point_id = await _seed_point(db_session, manager, floor, service_type)
     moved = {
         "type": "Polygon",
         "coordinates": [[[-35.92, -7.22], [-35.91, -7.22], [-35.91, -7.23], [-35.92, -7.22]]],
@@ -165,7 +118,7 @@ async def test_editing_a_point_changes_only_its_name_and_description(
 ) -> None:
     manager, floor, service_type = await _seed_floor(db_session)
     token = _login(client, manager.email)
-    point_id = _create_point(client, token, floor.id, service_type.id).json()["id"]
+    point_id = await _seed_point(db_session, manager, floor, service_type)
 
     response = client.patch(
         f"/service-points/{point_id}",
@@ -184,7 +137,7 @@ async def test_a_point_can_be_switched_off_and_on_again(
     manager, floor, service_type = await _seed_floor(db_session)
     token = _login(client, manager.email)
     headers = {"Authorization": f"Bearer {token}"}
-    point_id = _create_point(client, token, floor.id, service_type.id).json()["id"]
+    point_id = await _seed_point(db_session, manager, floor, service_type)
     assert client.get(f"/service-points?floor_id={floor.id}", headers=headers).json()[0]["active"]
 
     off = client.patch(
@@ -234,7 +187,7 @@ async def test_switching_a_point_leaves_name_and_description_untouched(
     manager, floor, service_type = await _seed_floor(db_session)
     token = _login(client, manager.email)
     headers = {"Authorization": f"Bearer {token}"}
-    point_id = _create_point(client, token, floor.id, service_type.id).json()["id"]
+    point_id = await _seed_point(db_session, manager, floor, service_type)
 
     off = client.patch(f"/service-points/{point_id}", json={"active": False}, headers=headers)
 
@@ -300,32 +253,6 @@ async def test_service_points_can_be_listed_by_building(
     assert sorted(point["name"] for point in response.json()) == ["Sala 101", "Sala 201"]
 
 
-async def test_point_requires_service_type(client: TestClient, db_session: AsyncSession) -> None:
-    manager, floor, _service_type = await _seed_floor(db_session)
-
-    response = client.post(
-        "/service-points",
-        json={"floor_id": str(floor.id), "name": "Sala 101", "description": "Aula"},
-        headers={"Authorization": f"Bearer {_login(client, manager.email)}"},
-    )
-
-    assert response.status_code == 422
-
-
-async def test_type_without_company_is_rejected(
-    client: TestClient, db_session: AsyncSession
-) -> None:
-    manager, floor, _service_type = await _seed_floor(db_session)
-    orphan = ServiceType(name="Jardinagem", average_duration_minutes=45)
-    db_session.add(orphan)
-    await db_session.commit()
-
-    response = _create_point(client, _login(client, manager.email), floor.id, orphan.id)
-
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "SERVICE_TYPE_WITHOUT_COMPANY"
-
-
 async def test_a_point_reports_its_type_and_can_change_it(
     client: TestClient, db_session: AsyncSession
 ) -> None:
@@ -338,11 +265,12 @@ async def test_a_point_reports_its_type_and_can_change_it(
     )
     db_session.add(other)
     await db_session.commit()
-    created = _create_point(client, token, floor.id, service_type.id).json()
-    assert created["service_type_name"] == "Limpeza"
+    point_id = await _seed_point(db_session, manager, floor, service_type)
+    listed_before = client.get("/service-points", headers={"Authorization": f"Bearer {token}"})
+    assert [item["service_type_name"] for item in listed_before.json()] == ["Limpeza"]
 
     response = client.patch(
-        f"/service-points/{created['id']}",
+        f"/service-points/{point_id}",
         json={"name": "Sala 101", "description": "Aula", "service_type_id": str(other.id)},
         headers={"Authorization": f"Bearer {token}"},
     )
